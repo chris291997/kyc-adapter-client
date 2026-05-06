@@ -13,13 +13,18 @@ export interface PlanMapping {
 }
 
 export const TEMPLATES: TemplateMapping[] = [
+  // Synced from IDMeta page 1/2 (10 of 12 templates) on 2026-05-06.
+  // 424 "One Foreign ID" and 306 "First Philippine ID" retained — likely on page 2.
+  { id: 1730, name: 'One Philsys ID (Dev)', workflow_id: 'wC5jOxGBi3h1LcYuKmvh3K1x', dropzone_plans: [166, 162] },
+  { id: 1073, name: 'Philsys (Prod)', workflow_id: 'hOTf1q1RplDh1eYZtcTQ9HFN', dropzone_plans: [164, 162] },
+  { id: 975, name: 'US-Sanctioned Clients', workflow_id: 'mRwMDJxEo0c3oTI1FeA0erkD', dropzone_plans: [166, 162, 163, 165] },
   { id: 950, name: 'Philsys (Test 2)', workflow_id: '5RjH312mwEy1Yp9ZMsrbbE0m', dropzone_plans: [164] },
   { id: 839, name: 'One Foreign ID (Test)', workflow_id: 'rMgnza4ubdKbARXNPb4pXa1K', dropzone_plans: [166, 162] },
   { id: 838, name: 'Philsys (Test)', workflow_id: 'TIxdlW8deakF0MXE2AhMQrAZ', dropzone_plans: [164] },
   { id: 837, name: 'Two Philippine IDs (Test)', workflow_id: 'm7mg9S7bhLS9sLQCRV4huE2X', dropzone_plans: [166, 162] },
   { id: 456, name: 'Untitled 21/03/2025', workflow_id: 'I1QZl8LgU8P5Zs4lZXqbgBIK', dropzone_plans: [166, 162, 163] },
-  { id: 426, name: 'Two Philippine IDs', workflow_id: '84CapPujDm7nRcfrnks8G3HO', dropzone_plans: [166, 162] },
-  { id: 425, name: 'Philsys', workflow_id: 'h6I66fiQYCI20oPqIn7nB783', dropzone_plans: [164] },
+  { id: 426, name: 'Two Philippine IDs (Dev)', workflow_id: '84CapPujDm7nRcfrnks8G3HO', dropzone_plans: [166, 162] },
+  { id: 425, name: 'Philsys (Dev)', workflow_id: 'h6I66fiQYCI20oPqIn7nB783', dropzone_plans: [164, 162] },
   { id: 424, name: 'One Foreign ID', workflow_id: 'jjGoQapSKWFI1mGmRfaBdBSm', dropzone_plans: [166, 162] },
   { id: 306, name: 'First Philippine ID', workflow_id: 'TnN8SBDrfWXDOGZbmxvV56w2', dropzone_plans: [166] },
   

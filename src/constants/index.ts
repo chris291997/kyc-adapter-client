@@ -122,6 +122,9 @@ export const API_ENDPOINTS = {
   VERIFICATIONS_MANUAL_FINALIZE: '/verifications/manual-finalize',
   // PH PhilSys (PCN) - no /api/v1 prefix (API_BASE_URL already points to base)
   PH_PHILSYS_PCN: '/verifications/philippines/philsys/pcn',
+  // Server-side proxy that returns the eVerify publicKey for the given verification.
+  // Replaces the IDMeta browser-SDK validate-verification call (CORS-blocked on integrate.idmetagroup.com).
+  PH_PHILSYS_VALIDATE: '/verifications/:id/philsys-validate',
   // PH Government Data Verification Endpoints
   PH_LTO_DRIVERS_LICENSE: '/verifications/philippines/lto/drivers-license',
   PH_NATIONAL_POLICE: '/verifications/philippines/national-police',

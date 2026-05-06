@@ -49,11 +49,19 @@ interface PhilsysLivenessResponse {
   message?: string
 }
 
-// Extend window object to include IDmeta Philsys Liveness SDK
+// Philippine government eVerify liveness SDK. Loaded on demand from
+// liveness.everify.gov.ph after we obtain a publicKey from our SERVER's
+// /verifications/:id/philsys-validate proxy. eKYC().start() drives the
+// liveness UI on its own origin — no browser CORS in play.
 declare global {
   interface Window {
+    eKYC?: () => {
+      start: (options: { pubKey: string }) => Promise<PhilsysLivenessResponse>
+    }
+    // Kept for legacy dead-code path; the IDMeta SDK is no longer loaded by index.html.
     IDmetaPhilsysLiveness?: () => {
       start: (options: { verificationId: string; token: string }) => Promise<PhilsysLivenessResponse>
+      stop?: () => void
     }
     _idmetaSDKLoadFailed?: boolean
   }
@@ -929,6 +937,71 @@ export default function ValidationPage() {
   const showPhNbi = allowedCards.has('ph_nbi')
   const showPhSss = allowedCards.has('ph_sss')
 
+  // Friendly label per card key, used in the "still need to complete" hint.
+  const CARD_LABELS: Record<string, string> = {
+    philsys_liveness: 'PhilSys Face Liveness + PCN',
+    document_verification: 'Document Verification',
+    biometrics_verification: 'Biometrics Verification',
+    biometrics_face_compare: 'Biometrics Face Match',
+    custom_document: 'Custom Document',
+    ph_lto_drivers_license: 'PH LTO Drivers License',
+    ph_prc: 'PH PRC License',
+    ph_national_police: 'PH National Police',
+    ph_nbi: 'PH NBI Clearance',
+    ph_sss: 'PH SSS',
+  }
+
+  // Compute which of the rendered cards still need to run before the verification can be finalized.
+  // Sources of truth (in priority order):
+  //   1. metadata.verification_steps[<key>].completedAt — set by SERVER for upload-style steps
+  //   2. metadata.request_type — set by SERVER for "single submit" plans (PhilSys PCN, PH gov data)
+  //   3. localStorage philsys_pcn_<id> — set by CLIENT after successful PCN submit
+  // IDMeta's auto-finalize endpoint is the authoritative gate, but we mirror its rules here so the
+  // UI can pre-empt clicks. A wrong client-side guess fails open (button stays enabled) and the
+  // SERVER returns IDMeta's actual error.
+  const pendingCards = useMemo<string[]>(() => {
+    const steps =
+      (verificationData as any)?.verificationSteps ||
+      (verificationData as any)?.metadata?.verification_steps ||
+      {}
+    const requestType = (verificationData as any)?.metadata?.request_type
+    const philsysSubmittedLocally =
+      typeof window !== 'undefined' && verificationId
+        ? !!localStorage.getItem(`philsys_pcn_${verificationId}`)
+        : false
+
+    const isCompleted = (card: string): boolean => {
+      switch (card) {
+        case 'document_verification':
+          return !!steps?.document_verification?.completedAt
+        case 'biometrics_verification':
+          return !!steps?.biometric_verification?.completedAt
+        case 'biometrics_face_compare':
+          return !!steps?.biometrics_face_match?.completedAt
+        case 'custom_document':
+          return !!steps?.custom_document?.completedAt
+        case 'philsys_liveness':
+          return philsysSubmittedLocally || requestType === 'philsys_pcn'
+        case 'ph_lto_drivers_license':
+          return requestType === 'ph_lto_drivers_license'
+        case 'ph_prc':
+          return requestType === 'ph_prc'
+        case 'ph_national_police':
+          return requestType === 'ph_national_police'
+        case 'ph_nbi':
+          return requestType === 'ph_nbi'
+        case 'ph_sss':
+          return requestType === 'ph_sss'
+        default:
+          return true
+      }
+    }
+
+    return Array.from(allowedCards).filter((card) => !isCompleted(card))
+  }, [allowedCards, verificationData, verificationId])
+
+  const isFinalizationBlocked = pendingCards.length > 0
+
   // Check if face match is required before biometric verification
   const isFaceMatchRequired = showBiometricsVerification && showBiometricsFaceCompare
   // Check if face match is completed either from recent submission or from saved verification data
@@ -1331,39 +1404,10 @@ export default function ValidationPage() {
     }
   }, [verificationId])
 
-  // Check if SDK is loaded
+  // The eVerify liveness SDK is fetched on demand from inside handlePhilsysLivenessCheck,
+  // so no preload polling is required. Mark as ready immediately.
   useEffect(() => {
-    const checkSDKLoaded = () => {
-      if (window.IDmetaPhilsysLiveness) {
-        setSDKLoaded(true)
-        return true
-      }
-      return false
-    }
-
-    // Check immediately
-    if (checkSDKLoaded()) {
-      return
-    }
-
-    // Check periodically for up to 10 seconds
-    const interval = setInterval(() => {
-      if (checkSDKLoaded()) {
-        clearInterval(interval)
-      }
-    }, 500)
-
-    const timeout = setTimeout(() => {
-      clearInterval(interval)
-      if (!window.IDmetaPhilsysLiveness) {
-        setSDKLoadFailed(true)
-      }
-    }, 10000)
-
-    return () => {
-      clearInterval(interval)
-      clearTimeout(timeout)
-    }
+    setSDKLoaded(true)
   }, [])
 
   // Don't request camera permission on page load - SDK will handle it
@@ -1381,9 +1425,97 @@ export default function ValidationPage() {
     alert('Copied to clipboard!')
   }
 
-  const handlePhilsysLivenessCheck = () => {
-    // Prevent multiple simultaneous starts (which can cause instant close)
+  const handlePhilsysLivenessCheck = async () => {
+    // Block re-entry while a check is in flight.
     const runningRef = (handlePhilsysLivenessCheck as any)._runningRef || ((handlePhilsysLivenessCheck as any)._runningRef = { current: false })
+    if (runningRef.current) return
+    runningRef.current = true
+
+    setIsPhilsysTesting(true)
+    setPhilsysError(null)
+    setPhilsysResponse(null)
+    setShowSDKWarning(true)
+
+    try {
+      if (externalIdMismatch) {
+        throw new Error('External verification ID mismatch detected. Please refresh and ensure you use the verification opened on this page.')
+      }
+      if (!verificationId) {
+        throw new Error('Missing verificationId.')
+      }
+      if (!verificationData?.external_verification_id) {
+        throw new Error('No external_verification_id returned from backend.')
+      }
+
+      // 1) Server-side proxy: fetch eVerify publicKey for this verification.
+      // The IDMeta /api/v2/philsys/validate-verification endpoint is CORS-blocked
+      // for browser origins, so the SERVER calls it for us with the master API key.
+      const path = API_ENDPOINTS.PH_PHILSYS_VALIDATE.replace(':id', verificationId)
+      const validateResp = await apiClient.get<{ publicKey: string }>(path)
+      const publicKey = validateResp?.publicKey
+      if (!publicKey) throw new Error('Server did not return a publicKey for this verification.')
+
+      // 2) Lazy-load the Philippine government eVerify liveness SDK if not already on window.
+      // This script lives on liveness.everify.gov.ph and runs liveness UI on its own origin —
+      // no CORS issues for our page.
+      if (typeof window.eKYC !== 'function') {
+        await new Promise<void>((resolve, reject) => {
+          const existing = Array.from(document.getElementsByTagName('script')).find(s =>
+            (s.getAttribute('src') || '').includes('everify-liveness-sdk.min.js')
+          )
+          if (existing && typeof window.eKYC === 'function') return resolve()
+          const tag = document.createElement('script')
+          tag.src = 'https://liveness.everify.gov.ph/js/everify-liveness-sdk.min.js'
+          tag.async = true
+          tag.onload = () => {
+            const start = Date.now()
+            const wait = () => {
+              if (typeof window.eKYC === 'function') return resolve()
+              if (Date.now() - start > 5000) return reject(new Error('eVerify SDK loaded but eKYC global not attached'))
+              setTimeout(wait, 100)
+            }
+            wait()
+          }
+          tag.onerror = () => reject(new Error('Failed to load eVerify liveness SDK'))
+          document.head.appendChild(tag)
+        })
+      }
+
+      // 3) Run the liveness check. eKYC opens its own UI; result includes session_id on success.
+      const data = await window.eKYC!().start({ pubKey: publicKey })
+
+      if (data?.status === 'error' || data?.result?.error) {
+        const sdkMsg = data?.result?.message || data?.message || 'Face liveness failed'
+        setPhilsysResponse(data)
+        throw new Error(sdkMsg)
+      }
+      const sessionId = data?.result?.session_id
+      if (!sessionId) {
+        const errorMsg = data?.result?.message || data?.message || 'Face liveness session ID not returned.'
+        setPhilsysResponse(data)
+        throw new Error(errorMsg)
+      }
+
+      // 4) Success — store the response so the PCN submit form unlocks.
+      setPhilsysResponse(data)
+    } catch (err: any) {
+      const status = (err as any)?.status
+      const msg = err?.message || err?.error || 'Face liveness check failed'
+      if (status === 'CANCELLED') {
+        setPhilsysError('Face liveness session was cancelled.')
+      } else {
+        setPhilsysError(msg)
+      }
+    } finally {
+      setIsPhilsysTesting(false)
+      setShowSDKWarning(false)
+      runningRef.current = false
+    }
+  }
+
+  // ---- legacy IDMeta-SDK handler retained as dead code below ----
+  const _legacyHandlePhilsysLivenessCheck = () => {
+    const runningRef = (_legacyHandlePhilsysLivenessCheck as any)._runningRef || ((_legacyHandlePhilsysLivenessCheck as any)._runningRef = { current: false })
     const cleanupRef = (handlePhilsysLivenessCheck as any)._cleanupRef || ((handlePhilsysLivenessCheck as any)._cleanupRef = { current: false })
     
     // Prevent starting if already running or cleanup is in progress
@@ -1919,22 +2051,26 @@ export default function ValidationPage() {
               <div className="flex items-center gap-2">
                 {/* Manual Finalize Button */}
                 {(() => {
-                  const providerName = verificationData?.provider && typeof verificationData.provider === 'object' 
-                    ? (verificationData.provider as any).name 
+                  const providerName = verificationData?.provider && typeof verificationData.provider === 'object'
+                    ? (verificationData.provider as any).name
                     : null
                   const isIdmeta = providerName === 'IDMeta' || verificationData?.external_verification_id
                   const isFinalized = finalizeResponse?.finalized || (verificationData as any)?.finalized
-                  
+
                   if (isIdmeta && !isFinalized) {
+                    const pendingTitle = isFinalizationBlocked
+                      ? `Complete first: ${pendingCards.map((c) => CARD_LABELS[c] || c).join(', ')}`
+                      : undefined
                     return (
-              <Button
-                size="sm"
+                      <Button
+                        size="sm"
                         variant="secondary"
                         onClick={handleManualFinalizeVerification}
-                        disabled={isManualFinalizing || isFinalizing}
+                        disabled={isManualFinalizing || isFinalizing || isFinalizationBlocked}
+                        title={pendingTitle}
                       >
                         {isManualFinalizing ? 'Finalizing...' : 'Manual Finalize'}
-              </Button>
+                      </Button>
                     )
                   }
                   return null
@@ -1948,6 +2084,22 @@ export default function ValidationPage() {
             </CardTitle>
           </CardHeader>
           <CardContent>
+            {/* Pre-flight check: show what's still needed before manual finalize is allowed. */}
+            {isFinalizationBlocked && !(finalizeResponse?.finalized || (verificationData as any)?.finalized) && (
+              <div className="mb-4 p-3 rounded-lg bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800">
+                <p className="text-sm font-medium text-yellow-800 dark:text-yellow-200">
+                  ⏳ Verification is incomplete — Manual Finalize is disabled
+                </p>
+                <p className="text-xs mt-1 text-yellow-700 dark:text-yellow-300">
+                  Complete these steps first before finalizing:
+                </p>
+                <ul className="mt-2 list-disc list-inside text-xs text-yellow-700 dark:text-yellow-300 space-y-0.5">
+                  {pendingCards.map((c) => (
+                    <li key={c}>{CARD_LABELS[c] || c}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {(() => {
               // Show finalized notice if verification is finalized (from response or verificationData)
               const isFinalized = finalizeResponse?.finalized || (verificationData as any)?.finalized
@@ -2195,8 +2347,8 @@ export default function ValidationPage() {
               variant="primary"
               onClick={handlePhilsysLivenessCheck}
               disabled={
-                isPhilsysTesting || 
-                !sdkLoaded || 
+                isPhilsysTesting ||
+                !sdkLoaded ||
                 !verificationData?.external_verification_id ||
                 externalIdMismatch
               }
@@ -2319,9 +2471,9 @@ export default function ValidationPage() {
                         <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">
                           Captured Photo
                         </label>
-                        <img 
-                          src={philsysResponse.result.photo} 
-                          alt="Face liveness capture" 
+                        <img
+                          src={philsysResponse.result.photo}
+                          alt="Face liveness capture"
                           className="w-48 h-48 object-cover rounded-lg border border-gray-300 dark:border-gray-600"
                         />
                       </div>
@@ -2331,7 +2483,7 @@ export default function ValidationPage() {
                         <label className="block text-xs font-medium text-gray-500 dark:text-gray-400 mb-1">
                           Photo URL
                         </label>
-                        <a 
+                        <a
                           href={philsysResponse.result.photo_url}
                           target="_blank"
                           rel="noopener noreferrer"
